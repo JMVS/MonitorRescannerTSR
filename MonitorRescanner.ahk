@@ -24,7 +24,11 @@
 ;   2.2.1  Fix Save/Cancel button position below Tab3 (bottom-right) and replace Win32 tooltips with AHK ToolTip().
 ;@Ahk2Exe-SetName MonitorRescanner
 ;@Ahk2Exe-SetDescription MonitorRescanner - recovers undetected monitors
+;@Ahk2Exe-SetMainIcon MonitorRescanner.ico
 ;@Ahk2Exe-SetVersion 2.2.1
+
+if !A_IsCompiled && FileExist(A_ScriptDir "\MonitorRescanner.ico")
+    TraySetIcon(A_ScriptDir "\MonitorRescanner.ico")
 
 class MonitorRescanner {
     static version := "2.2.1"
