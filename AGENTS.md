@@ -1,26 +1,26 @@
 # MonitorRescanner
 
-Utilidad residente para Windows en AutoHotkey v2. Recupera un monitor mal detectado
-ejecutando `pnputil /scan-devices` mediante la tarea programada elevada `ScanPnP`.
+Resident Windows utility in AutoHotkey v2. Recovers a poorly detected monitor by running
+`pnputil /scan-devices` through the elevated scheduled task `ScanPnP`.
 
-## Cómo trabajar
-- Respondé en español (voseo), breve y preciso.
-- Antes de cambios grandes, mostrá el plan y esperá aprobación.
-- No toques lo que no se pide. Si algo de AutoHotkey o Windows es incierto, decilo.
-- No ejecutes el script, pnputil, schtasks ni cambies el registro: las pruebas las hago yo y te paso el log.
-- Versionado MAYOR.MENOR.PARCHE: actualizá historial del encabezado, `static version` y `;@Ahk2Exe-SetVersion`.
-- Mantené UTF-8 con BOM y fin de línea CRLF.
-- Textos nuevos: Map ES y archivo .lang en inglés (función T con fallback).
+## How to work
+- Reply to the user in Spanish (voseo), brief and precise.
+- Before large changes, show the plan and wait for approval.
+- Do not touch what was not requested. If something about AutoHotkey or Windows is uncertain, say so.
+- Do not run the script, `pnputil`, `schtasks`, or modify the registry: the user runs the tests and shares the log.
+- Versioning MAJOR.MINOR.PATCH: update the header history, `static version`, and `;@Ahk2Exe-SetVersion`.
+- Keep `MonitorRescanner.ahk` as UTF-8 with BOM and CRLF line endings.
+- New strings: built-in `EN` Map and Spanish `.lang` file (`MonitorRescanner.es.lang`) using `T()` with fallback.
 
-## No romper (probado en hardware real)
-- Éxito = cantidad esperada de monitores Y uno (no excluido) a la resolución objetivo con al menos MinResoluciones modos.
-  La resolución actual sola no sirve. El ID (Default_Monitor) no es criterio de éxito.
-- DPI: usar SetThreadDpiAwarenessContext(-4) solo al leer monitores y restaurar en try/finally.
-- Proteger MonitorGet con try por monitor.
-- No probar la detección cambiando la resolución.
-- Tarea ScanPnP: ONEVENT con EventID inexistente, /rl HIGHEST, `conhost.exe --headless pnputil.exe /scan-devices`.
-  Confirmación previa y un solo UAC; se quita con --desinstalar.
-- Instancia única con mutex, no con #SingleInstance Force.
-- Con todos los monitores presentes, esperar GraciaMs antes de reescanear; si el conteo baja, reescanear enseguida.
-- Nunca reescanear un estado sano. Tope de intentos por episodio y sin bucles por WM_DISPLAYCHANGE.
-- INI en ANSI sin acentos (IniRead no soporta UTF-8).
+## Do not break (tested on real hardware)
+- Success = expected monitor count AND one (non-excluded) monitor at the target resolution with at least `MinResolutions` modes.
+  Current resolution alone is not enough. The ID (`Default_Monitor`) is not a success criterion.
+- DPI: use `SetThreadDpiAwarenessContext(-4)` only while reading monitors and restore in `try`/`finally`.
+- Wrap `MonitorGet` with a `try` per monitor.
+- Do not test detection by changing resolution.
+- `ScanPnP` task: `ONEVENT` with a nonexistent `EventID`, `/rl HIGHEST`, `conhost.exe --headless pnputil.exe /scan-devices`.
+  User confirmation first and a single UAC prompt; removed with `--uninstall`.
+- Single instance via mutex, not `#SingleInstance Force`.
+- With all monitors present, wait `GraceMs` before rescanning; if the count drops, rescan right away.
+- Never rescan a healthy state. Cap attempts per episode and avoid loops from `WM_DISPLAYCHANGE`.
+- INI in plain ANSI without accents (`IniRead` does not support UTF-8).
