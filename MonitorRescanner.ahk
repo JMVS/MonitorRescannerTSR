@@ -18,12 +18,13 @@
 ;   2.0.0  Full translation to English (English built in as default; Spanish moved to MonitorRescanner.es.lang).
 ;          BREAKING: renamed CLI flags, INI sections/keys, and language keys. No compatibility with 1.x flags or INI.
 ;          Task name (ScanPnP) and Run registry entry (MonitorRescanner) remain unchanged.
+;   2.1.0  Allow cancelling an in-progress scan safely with Esc (temporary $Escape hotkey during RunEpisode).
 ;@Ahk2Exe-SetName MonitorRescanner
 ;@Ahk2Exe-SetDescription MonitorRescanner - recovers undetected monitors
-;@Ahk2Exe-SetVersion 2.0.0
+;@Ahk2Exe-SetVersion 2.1.0
 
 class MonitorRescanner {
-    static version := "2.0.0"
+    static version := "2.1.0"
 
     ; --- DEFAULT VALUES (overridden by MonitorRescanner.ini) ---
     static language := "en"
@@ -71,7 +72,8 @@ class MonitorRescanner {
         "monitor_fixed", "Monitor set to {1}x{2} (attempt {3})",
         "failed", "Failed after {1} attempts. {2}",
         "schtasks_error", "schtasks error: {1}",
-        "scanning", "{1} — Scanning ({2}/{3})...",
+        "scanning", "{1} — Scanning ({2}/{3})... (Esc to cancel)",
+        "scan_cancelled", "Scan cancelled by user",
         "detected", "Detected: {1}/{2}",
         "monitor_present", "{1}x{2} monitor present",
         "monitor_no_edid", "{1}x{2} monitor detected without EDID ({3})",
@@ -126,6 +128,7 @@ class MonitorRescanner {
     busy := false           ; recovery episode in progress
     pauseSeq := 0           ; incremented on each pause so an in-progress episode stays cancelled even after a quick resume
     epPauseSeq := 0
+    escCancelled := false
     resuming := false
     badSince := 0
     episodeEnd := 0
@@ -170,6 +173,7 @@ class MonitorRescanner {
         }
 
         this.fnCloseToast := ObjBindMethod(this, "CloseToast")
+        this.fnCancelScan := ObjBindMethod(this, "CancelByEsc")
         force := this.HasArg("--force")
 
         ; Another instance is already running: delegate actions without closing it
@@ -687,43 +691,56 @@ class MonitorRescanner {
             " graceMs=" C.graceMs " task=" C.taskName)
     }
 
+    CancelByEsc(*) {
+        if !this.escCancelled {
+            this.escCancelled := true
+            this.Log("Scan cancelled by user (Esc)")
+        }
+    }
+
     IsCancelled() {
-        return (this.pauseSeq != this.epPauseSeq)
+        return (this.pauseSeq != this.epPauseSeq) || this.escCancelled
     }
 
     ; One recovery episode. Returns {state: ok|fixed|failed|cancelled|error, msg}
     RunEpisode(force, initialGrace := true) {
         C := MonitorRescanner
-        ; Except for --force: if already healthy (or all monitors present and settling), do not scan
-        if !force && this.WaitStateOK(0, initialGrace)
-            return {state: "ok", msg: this.T("monitors_ok", C.expectedMonitors, C.targetW, C.targetH)}
+        this.escCancelled := false
+        try {
+            try Hotkey("$Escape", this.fnCancelScan, "On")
+            ; Except for --force: if already healthy (or all monitors present and settling), do not scan
+            if !force && this.WaitStateOK(0, initialGrace)
+                return {state: "ok", msg: this.T("monitors_ok", C.expectedMonitors, C.targetW, C.targetH)}
 
-        start := A_TickCount
-        attempt := 0
+            start := A_TickCount
+            attempt := 0
 
-        while (attempt < C.maxAttempts) && ((A_TickCount - start) < C.timeoutMs) && !this.IsCancelled() {
-            attempt++
-            this.Log("Attempt " attempt "/" C.maxAttempts " | " this.DiagnosisLog())
-            this.ShowToast(this.T("scanning", this.Diagnosis(), attempt, C.maxAttempts))
+            while (attempt < C.maxAttempts) && ((A_TickCount - start) < C.timeoutMs) && !this.IsCancelled() {
+                attempt++
+                this.Log("Attempt " attempt "/" C.maxAttempts " | " this.DiagnosisLog())
+                this.ShowToast(this.T("scanning", this.Diagnosis(), attempt, C.maxAttempts))
 
-            ; A nonzero code usually means the previous attempt's task is still running: keep waiting
-            try code := RunWait('schtasks.exe /run /tn "' C.taskName '"', , "Hide")
-            catch Error as e
-                return {state: "error", msg: this.T("schtasks_error", e.Message)}
-            this.Log("schtasks /run returned " code)
+                ; A nonzero code usually means the previous attempt's task is still running: keep waiting
+                try code := RunWait('schtasks.exe /run /tn "' C.taskName '"', , "Hide")
+                catch Error as e
+                    return {state: "error", msg: this.T("schtasks_error", e.Message)}
+                this.Log("schtasks /run returned " code)
 
-            ; Do not rescan until the task finishes and Windows has time to settle
-            this.WaitTaskFinished(C.taskWaitMs)
+                ; Do not rescan until the task finishes and Windows has time to settle
+                this.WaitTaskFinished(C.taskWaitMs)
+                if this.IsCancelled()
+                    break
+
+                if this.WaitStateOK(C.postScanWaitMs)
+                    return {state: "fixed", msg: this.T("monitor_fixed", C.targetW, C.targetH, attempt)}
+            }
+
             if this.IsCancelled()
-                break
-
-            if this.WaitStateOK(C.postScanWaitMs)
-                return {state: "fixed", msg: this.T("monitor_fixed", C.targetW, C.targetH, attempt)}
+                return {state: "cancelled", msg: this.escCancelled ? this.T("scan_cancelled") : "", byEsc: this.escCancelled}
+            return {state: "failed", msg: this.T("failed", attempt, this.Diagnosis())}
+        } finally {
+            try Hotkey("$Escape", "Off")
         }
-
-        if this.IsCancelled()
-            return {state: "cancelled", msg: ""}
-        return {state: "failed", msg: this.T("failed", attempt, this.Diagnosis())}
     }
 
     ; Polls every pollMs (at least once) until state is OK or timeout expires.
@@ -1047,7 +1064,7 @@ class MonitorRescanner {
         SetTimer(this.fnRecheck, 0)
         if force
             this.failed := 0
-        r := {state: "error", msg: ""}
+        r := {state: "error", msg: "", byEsc: false}
         try {
             this.SetStatus(this.T("status_scanning"))
             this.Log("EPISODE (" reason (force ? ", forced" : "") ") | " this.DiagnosisLog())
@@ -1058,8 +1075,12 @@ class MonitorRescanner {
         } catch Error as e {
             r.msg := e.Message
         } finally {
+            byEsc := (r.HasProp("byEsc") && r.byEsc)
             if (r.state = "failed" || r.state = "error") {
                 this.failed++
+                try this.failTotal := MonitorGetCount()
+            } else if (r.state = "cancelled" && byEsc) {
+                this.failed := Max(this.failed, 1)
                 try this.failTotal := MonitorGetCount()
             } else if (r.state != "cancelled") {
                 this.failed := 0
@@ -1071,10 +1092,15 @@ class MonitorRescanner {
         this.Log("END EPISODE: " r.state " " r.msg)
 
         if (r.state = "cancelled") {
-            this.CloseToast()
-            this.SetStatus(this.T(this.paused ? "status_paused" : "status_checking"))
-            if !this.paused
-                SetTimer(this.fnRecheck, -100)
+            if (r.HasProp("byEsc") && r.byEsc) {
+                this.Notify(r.msg, 2500)
+                this.SetStatus(this.paused ? this.T("status_paused") : r.msg)
+            } else {
+                this.CloseToast()
+                this.SetStatus(this.T(this.paused ? "status_paused" : "status_checking"))
+                if !this.paused
+                    SetTimer(this.fnRecheck, -100)
+            }
             return
         }
         if (r.state != "ok")
