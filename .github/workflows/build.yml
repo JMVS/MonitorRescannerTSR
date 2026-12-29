@@ -81,13 +81,12 @@ jobs:
           if (-not (Test-Path $outFile)) {
             throw "Expected output file not found: $outFile"
           }
-          Get-Item $outFile | Format-List Name, Length
+          Copy-Item -Path '*.lang' -Destination 'build' -Force
+          Get-ChildItem 'build' | Format-Table Name, Length -AutoSize
 
       - name: Upload artifact
         uses: actions/upload-artifact@v6
         with:
           name: MonitorRescanner
-          path: |
-            build/*.exe
-            *.lang
+          path: build/
           if-no-files-found: error
