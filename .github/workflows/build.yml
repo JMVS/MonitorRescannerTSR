@@ -1,0 +1,35 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Compilar con Ahk2Exe
+        uses: nukdokplex/autohotkey-build@v1
+        with:
+          x64: true
+          x86: false
+          compression: none
+          in: MonitorRescanner.ahk
+          out: build
+          icon: MonitorRescanner.ico
+
+      - name: Publicar el ejecutable como artefacto
+        uses: actions/upload-artifact@v6
+        with:
+          name: MonitorRescanner
+          path: |
+            build/*.exe
+            *.lang
+          if-no-files-found: error
