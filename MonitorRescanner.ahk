@@ -1,4 +1,4 @@
-#Requires AutoHotkey v2.0
+﻿#Requires AutoHotkey v2.0
 #SingleInstance Off   ; single instance is enforced via a mutex (see SingleInstance)
 
 ; MonitorRescanner
@@ -19,12 +19,15 @@
 ;          BREAKING: renamed CLI flags, INI sections/keys, and language keys. No compatibility with 1.x flags or INI.
 ;          Task name (ScanPnP) and Run registry entry (MonitorRescanner) remain unchanged.
 ;   2.1.0  Allow cancelling an in-progress scan safely with Esc (temporary $Escape hotkey during RunEpisode).
+;   2.2.0  Settings window with Tab3 tabs exposing all 23 options and native tooltips; remove per-option
+;          comments from the generated INI (keeping the 3-line header).
+;   2.2.1  Fix Save/Cancel button position below Tab3 (bottom-right) and replace Win32 tooltips with AHK ToolTip().
 ;@Ahk2Exe-SetName MonitorRescanner
 ;@Ahk2Exe-SetDescription MonitorRescanner - recovers undetected monitors
-;@Ahk2Exe-SetVersion 2.1.0
+;@Ahk2Exe-SetVersion 2.2.1
 
 class MonitorRescanner {
-    static version := "2.1.0"
+    static version := "2.2.1"
 
     ; --- DEFAULT VALUES (overridden by MonitorRescanner.ini) ---
     static language := "en"
@@ -110,6 +113,44 @@ class MonitorRescanner {
         "cfg_changes", "Check on display changes",
         "cfg_log", "Write log",
         "cfg_startup", "Start with Windows",
+        "tab_general", "General & Monitors",
+        "tab_scan", "Scan",
+        "tab_resident", "Resident",
+        "tab_log", "Log",
+        "cfg_generic_ids", "Generic ID fragments (comma-sep.)",
+        "cfg_max_attempts", "Maximum scan attempts",
+        "cfg_timeout_ms", "Total timeout (ms)",
+        "cfg_post_scan_ms", "Post-scan wait (ms)",
+        "cfg_grace_ms", "Grace period (ms)",
+        "cfg_task_wait_ms", "Task wait timeout (ms)",
+        "cfg_poll_ms", "Polling interval (ms)",
+        "cfg_task", "Scheduled task name",
+        "cfg_cooldown_ms", "Cooldown between episodes (ms)",
+        "cfg_log_path", "Log file path (empty = default)",
+        "cfg_log_max_kb", "Max log size (KB)",
+        "tip_language", "Interface language. 'en' is built in. Other codes (e.g. es, pt, fr) use MonitorRescanner.<code>.lang next to the script.",
+        "tip_expected", "Number of active monitors that must be detected.",
+        "tip_width", "Target horizontal resolution (in pixels) that one monitor must have.",
+        "tip_height", "Target vertical resolution (in pixels) that one monitor must have.",
+        "tip_minres", "Minimum distinct resolutions Windows must offer for the target monitor. Without EDID Windows offers few (e.g. 4); with EDID more (e.g. 13). 0 = do not check.",
+        "tip_generic_ids", "Optional comma-separated ID fragments Windows assigns without EDID (e.g. Default_Monitor). Empty = do not check. Windows may lag when updating the ID.",
+        "tip_exclude", "Ignore the primary monitor when searching for the target resolution (useful on laptops whose built-in screen already matches).",
+        "tip_max_attempts", "Maximum number of device scans per recovery episode before giving up.",
+        "tip_timeout_ms", "Maximum total duration of a recovery episode, in milliseconds.",
+        "tip_post_scan_ms", "Time to wait after each scan for Windows to settle into a healthy state, in milliseconds.",
+        "tip_grace_ms", "When all expected monitors are present but the target is not recovered yet, wait this long before rescanning (ms).",
+        "tip_task_wait_ms", "Maximum time to wait for the elevated scan task to finish running, in milliseconds.",
+        "tip_poll_ms", "How often monitor state is polled while waiting, in milliseconds (minimum 50).",
+        "tip_task", "Name of the elevated scheduled task (default: ScanPnP). Changing it does not rename the existing task; if the new name does not exist, restarting will offer to create it.",
+        "tip_interval", "Interval between periodic checks in seconds (0 = disabled, minimum 10 when enabled).",
+        "tip_resume", "Check monitor state automatically after resuming from sleep.",
+        "tip_resume_delay", "Seconds to wait after resuming from sleep before checking (1 to 600).",
+        "tip_changes", "Check monitor state when Windows notifies a display change (WM_DISPLAYCHANGE).",
+        "tip_cooldown_ms", "Minimum time between the end of one recovery episode and the start of the next automatic one (ms, minimum 5000).",
+        "tip_startup", "Start MonitorRescanner automatically when signing in to Windows (HKCU Run entry).",
+        "tip_log", "Enable writing diagnostic events to the log file.",
+        "tip_log_path", "Custom log file path. Leave empty to use %TEMP%\MonitorRescanner.log.",
+        "tip_log_max_kb", "Maximum log size in KB in resident mode before rotating to .1 (minimum 16).",
         "cfg_save", "Save",
         "cfg_cancel", "Cancel",
         "cfg_error", "Could not save the settings: {1}",
@@ -138,6 +179,8 @@ class MonitorRescanner {
     shortStatus := ""
     nums := []
     cfgGui := ""
+    cfgTips := Map()
+    cfgTipHwnd := 0
     aboutGui := ""
 
     ; Arguments: [maxAttempts] [timeoutMs] [expectedMonitors] --once --force --list --uninstall --version --help
@@ -174,6 +217,7 @@ class MonitorRescanner {
 
         this.fnCloseToast := ObjBindMethod(this, "CloseToast")
         this.fnCancelScan := ObjBindMethod(this, "CancelByEsc")
+        this.fnCfgTip := ObjBindMethod(this, "UpdateConfigTip")
         force := this.HasArg("--force")
 
         ; Another instance is already running: delegate actions without closing it
@@ -369,8 +413,7 @@ class MonitorRescanner {
         C.pollMs := Max(50, this.ReadInt("Scan", "PollMs", C.pollMs))
 
         task := Trim(this.ReadText("Scan", "Task", ""))
-        if (task != "")
-            C.taskName := task
+        C.taskName := (task != "") ? task : "ScanPnP"
 
         C.intervalSec := Min(86400, Max(0, this.ReadInt("Resident", "IntervalSec", 300)))
         if (C.intervalSec > 0)
@@ -383,8 +426,7 @@ class MonitorRescanner {
 
         C.logEnabled := this.ReadInt("Log", "Enabled", 1) != 0
         path := Trim(this.ReadText("Log", "Path", ""))
-        if (path != "")
-            C.logPath := path
+        C.logPath := (path != "") ? path : (A_Temp "\MonitorRescanner.log")
 
         this.LoadLanguage()
     }
@@ -408,65 +450,41 @@ class MonitorRescanner {
 
         template := "
         (
-        ; MonitorRescanner - configuration
-        ; Comments must be on their own line (inline ; comments after a value do not work).
-        ; Command-line arguments override this file.
-
-        [General]
-        ; Message language. en = built-in. Any other code (es, pt, fr...) uses the file
-        ; MonitorRescanner.<code>.lang next to the script; if missing, it is created with English text to translate.
-        Language={1}
-
-        [Monitors]
-        ; Number of active monitors expected
-        Expected={2}
-        ; Resolution that one of them must have
-        Width={3}
-        Height={4}
-        ; 1 = ignore the primary monitor when searching for that resolution (useful if the primary already matches, e.g. a laptop)
-        ExcludePrimary={5}
-        ; Minimum distinct resolutions Windows must offer for the target monitor.
-        ; This is the main sign of proper detection: without EDID Windows offers few (e.g. 4)
-        ; and with EDID significantly more (e.g. 13). 0 = do not check. Use --list to inspect each monitor.
-        MinResolutions={6}
-        ; Optional: comma-separated ID fragments Windows assigns to a monitor without EDID, e.g. Default_Monitor.
-        ; If the target monitor shows such an ID, it is not considered recovered. Disabled by default: Windows
-        ; is slow to update the ID and may report a generic one even when the monitor works properly. Empty = do not check.
-        GenericIds={7}
-
-        [Scan]
-        ; Maximum number of scans before giving up
-        MaxAttempts={8}
-        ; Maximum total time (ms)
-        TimeoutMs={9}
-        ; Wait after each scan to see if state settles OK (ms)
-        PostScanWaitMs={10}
-        ; With all monitors present but target not recovered, wait before rescanning (ms)
-        GraceMs={11}
-        ; Maximum wait for the scan task to finish (ms)
-        TaskWaitMs={12}
-        ; Polling frequency (ms)
-        PollMs={13}
-        ; Name of the elevated scheduled task
-        Task={14}
-
-        [Resident]
-        ; Periodic check in seconds (0 = disabled)
-        IntervalSec=300
-        ; 1 = check after resuming from sleep, after the delay below
-        OnResume=1
-        ResumeDelaySec=15
-        ; 1 = check when Windows notifies a display change
-        WatchChanges=1
-        ; Minimum time between two automatic recovery episodes (ms)
-        CooldownMs=30000
-
-        [Log]
-        ; 1 = write log, 0 = disabled. Resident: append up to MaxKB and rotate to .1; once: overwrite.
-        Enabled=1
-        ; Empty = %TEMP%\MonitorRescanner.log
-        Path=
-        MaxKB=512
+            ; MonitorRescanner - configuration
+            ; Comments must be on their own line (inline ; comments after a value do not work).
+            ; Command-line arguments override this file.
+            
+            [General]
+            Language={1}
+            
+            [Monitors]
+            Expected={2}
+            Width={3}
+            Height={4}
+            ExcludePrimary={5}
+            MinResolutions={6}
+            GenericIds={7}
+            
+            [Scan]
+            MaxAttempts={8}
+            TimeoutMs={9}
+            PostScanWaitMs={10}
+            GraceMs={11}
+            TaskWaitMs={12}
+            PollMs={13}
+            Task={14}
+            
+            [Resident]
+            IntervalSec=300
+            OnResume=1
+            ResumeDelaySec=15
+            WatchChanges=1
+            CooldownMs=30000
+            
+            [Log]
+            Enabled=1
+            Path=
+            MaxKB=512
         )"
 
         content := Format(template, C.language, C.expectedMonitors, C.targetW, C.targetH, C.excludePrimary ? 1 : 0
@@ -710,7 +728,7 @@ class MonitorRescanner {
             try Hotkey("$Escape", this.fnCancelScan, "On")
             ; Except for --force: if already healthy (or all monitors present and settling), do not scan
             if !force && this.WaitStateOK(0, initialGrace)
-                return {state: "ok", msg: this.T("monitors_ok", C.expectedMonitors, C.targetW, C.targetH)}
+                return { state: "ok", msg: this.T("monitors_ok", C.expectedMonitors, C.targetW, C.targetH) }
 
             start := A_TickCount
             attempt := 0
@@ -723,7 +741,7 @@ class MonitorRescanner {
                 ; A nonzero code usually means the previous attempt's task is still running: keep waiting
                 try code := RunWait('schtasks.exe /run /tn "' C.taskName '"', , "Hide")
                 catch Error as e
-                    return {state: "error", msg: this.T("schtasks_error", e.Message)}
+                    return { state: "error", msg: this.T("schtasks_error", e.Message) }
                 this.Log("schtasks /run returned " code)
 
                 ; Do not rescan until the task finishes and Windows has time to settle
@@ -732,12 +750,12 @@ class MonitorRescanner {
                     break
 
                 if this.WaitStateOK(C.postScanWaitMs)
-                    return {state: "fixed", msg: this.T("monitor_fixed", C.targetW, C.targetH, attempt)}
+                    return { state: "fixed", msg: this.T("monitor_fixed", C.targetW, C.targetH, attempt) }
             }
 
             if this.IsCancelled()
-                return {state: "cancelled", msg: this.escCancelled ? this.T("scan_cancelled") : "", byEsc: this.escCancelled}
-            return {state: "failed", msg: this.T("failed", attempt, this.Diagnosis())}
+                return { state: "cancelled", msg: this.escCancelled ? this.T("scan_cancelled") : "", byEsc: this.escCancelled }
+            return { state: "failed", msg: this.T("failed", attempt, this.Diagnosis()) }
         } finally {
             try Hotkey("$Escape", "Off")
         }
@@ -800,7 +818,7 @@ class MonitorRescanner {
                 i := A_Index
                 try {
                     MonitorGet(i, &l, &t, &r, &b)
-                    resolutions[MonitorGetName(i)] := {w: r - l, h: b - t}
+                    resolutions[MonitorGetName(i)] := { w: r - l, h: b - t }
                 }
             }
 
@@ -823,9 +841,9 @@ class MonitorRescanner {
                 if !DllCall("EnumDisplayDevicesW", "str", name, "uint", 0, "ptr", mon, "uint", 1)
                     continue
 
-                res := resolutions.Has(name) ? resolutions[name] : {w: 0, h: 0}
-                list.Push({name: name, id: StrGet(mon.Ptr + 328, 128), w: res.w, h: res.h
-                    , p: (primaryName != "" && name = primaryName)})
+                res := resolutions.Has(name) ? resolutions[name] : { w: 0, h: 0 }
+                list.Push({ name: name, id: StrGet(mon.Ptr + 328, 128), w: res.w, h: res.h
+                    , p: (primaryName != "" && name = primaryName) })
             }
         } finally {
             this.DpiRestore(prev)
@@ -866,7 +884,7 @@ class MonitorRescanner {
     Evaluate() {
         C := MonitorRescanner
         list := this.ListMonitors()
-        ev := {ok: false, text: "", total: MonitorGetCount(), list: list}
+        ev := { ok: false, text: "", total: MonitorGetCount(), list: list }
 
         if (ev.total != C.expectedMonitors) {
             ev.text := this.T("detected", ev.total, C.expectedMonitors)
@@ -1064,7 +1082,7 @@ class MonitorRescanner {
         SetTimer(this.fnRecheck, 0)
         if force
             this.failed := 0
-        r := {state: "error", msg: "", byEsc: false}
+        r := { state: "error", msg: "", byEsc: false }
         try {
             this.SetStatus(this.T("status_scanning"))
             this.Log("EPISODE (" reason (force ? ", forced" : "") ") | " this.DiagnosisLog())
@@ -1234,9 +1252,54 @@ class MonitorRescanner {
 
     ; ---------------- SETTINGS WINDOW ----------------
 
+    WrapTip(text, maxLen := 58) {
+        out := ""
+        line := ""
+        for word in StrSplit(text, " ") {
+            if (line = "") {
+                line := word
+            } else if (StrLen(line) + 1 + StrLen(word) <= maxLen) {
+                line .= " " word
+            } else {
+                out .= (out = "" ? "" : "`n") line
+                line := word
+            }
+        }
+        return out . (out = "" ? "" : "`n") line
+    }
+
+    RegisterTip(ctrlHwnd, text) {
+        if (ctrlHwnd && text != "")
+            this.cfgTips[ctrlHwnd] := this.WrapTip(text)
+    }
+
+    HideConfigTip() {
+        if this.cfgTipHwnd {
+            ToolTip()
+            this.cfgTipHwnd := 0
+        }
+    }
+
+    UpdateConfigTip() {
+        if (!IsObject(this.cfgGui) || !WinActive(this.cfgGui.Hwnd)) {
+            this.HideConfigTip()
+            return
+        }
+        MouseGetPos(, , &winHwnd, &ctrlHwnd, 2)
+        if (winHwnd != this.cfgGui.Hwnd || !ctrlHwnd || !this.cfgTips.Has(ctrlHwnd)) {
+            this.HideConfigTip()
+            return
+        }
+        if (ctrlHwnd != this.cfgTipHwnd) {
+            this.cfgTipHwnd := ctrlHwnd
+            ToolTip(this.cfgTips[ctrlHwnd])
+        }
+    }
+
     ShowConfig() {
         if IsObject(this.cfgGui) {
             this.cfgGui.Show()
+            SetTimer(this.fnCfgTip, 120)
             return
         }
         K := MonitorRescanner
@@ -1245,7 +1308,36 @@ class MonitorRescanner {
         g.OnEvent("Close", (*) => this.CloseConfig())
         g.OnEvent("Escape", (*) => this.CloseConfig())
         ctl := Map()
+        this.cfgTips := Map()
+        this.cfgTipHwnd := 0
 
+        tabs := g.Add("Tab3", "xm ym w460 h285"
+            , [this.T("tab_general"), this.T("tab_scan"), this.T("tab_resident"), this.T("tab_log")])
+
+        addNum(key, value, first := false) {
+            lbl := g.Add("Text", (first ? "xm+14 ym+38" : "xm+14 y+14") " w235", this.T("cfg_" key))
+            ctrl := g.Add("Edit", "x+10 yp-3 w100 Number", value)
+            ctl[key] := ctrl
+            tip := this.T("tip_" key)
+            this.RegisterTip(lbl.Hwnd, tip)
+            this.RegisterTip(ctrl.Hwnd, tip)
+        }
+        addText(key, value, first := false) {
+            lbl := g.Add("Text", (first ? "xm+14 ym+38" : "xm+14 y+14") " w235", this.T("cfg_" key))
+            ctrl := g.Add("Edit", "x+10 yp-3 w180", value)
+            ctl[key] := ctrl
+            tip := this.T("tip_" key)
+            this.RegisterTip(lbl.Hwnd, tip)
+            this.RegisterTip(ctrl.Hwnd, tip)
+        }
+        addCheck(key, checked, first := false) {
+            ctrl := g.Add("Checkbox", (first ? "xm+14 ym+38" : "xm+14 y+12") " w415 Checked" (checked ? 1 : 0), this.T("cfg_" key))
+            ctl[key] := ctrl
+            this.RegisterTip(ctrl.Hwnd, this.T("tip_" key))
+        }
+
+        ; Tab 1: General & Monitors
+        tabs.UseTab(1)
         languages := ["en"]
         SplitPath(A_ScriptFullPath, , &dir, , &name)
         loop files dir "\" name ".*.lang" {
@@ -1253,26 +1345,69 @@ class MonitorRescanner {
             if (code != "en")
                 languages.Push(code)
         }
-        g.Add("Text", "xm w240", this.T("cfg_language"))
-        ctl["language"] := g.Add("ComboBox", "x+10 yp-3 w90", languages)
+        lblLang := g.Add("Text", "xm+14 ym+38 w235", this.T("cfg_language"))
+        ctl["language"] := g.Add("ComboBox", "x+10 yp-3 w100", languages)
         ctl["language"].Text := K.language
+        tipLang := this.T("tip_language")
+        this.RegisterTip(lblLang.Hwnd, tipLang)
+        this.RegisterTip(ctl["language"].Hwnd, tipLang)
+        if (cbEdit := DllCall("GetWindow", "ptr", ctl["language"].Hwnd, "uint", 5, "ptr"))   ; GW_CHILD
+            this.RegisterTip(cbEdit, tipLang)
 
-        for f in [["expected", K.expectedMonitors], ["width", K.targetW], ["height", K.targetH], ["minres", K.minResolutions]
-            , ["interval", K.intervalSec], ["resume_delay", K.resumeDelaySec]] {
-            g.Add("Text", "xm y+12 w240", this.T("cfg_" f[1]))
-            ctl[f[1]] := g.Add("Edit", "x+10 yp-3 w90 Number", f[2])
-        }
-        for f in [["exclude", K.excludePrimary], ["resume", K.onResume], ["changes", K.watchChanges]
-            , ["log", K.logEnabled], ["startup", this.IsStartupEnabled()]]
-            ctl[f[1]] := g.Add("Checkbox", "xm y+10 w340 Checked" (f[2] ? 1 : 0), this.T("cfg_" f[1]))
+        genericStr := ""
+        for frag in K.genericIds
+            genericStr .= (genericStr = "" ? "" : ", ") frag
 
-        g.Add("Button", "xm y+16 w100 Default", this.T("cfg_save")).OnEvent("Click", (*) => this.SaveConfig(ctl))
-        g.Add("Button", "x+10 w100", this.T("cfg_cancel")).OnEvent("Click", (*) => this.CloseConfig())
+        addNum("expected", K.expectedMonitors)
+        addNum("width", K.targetW)
+        addNum("height", K.targetH)
+        addNum("minres", K.minResolutions)
+        addText("generic_ids", genericStr)
+        addCheck("exclude", K.excludePrimary)
+
+        ; Tab 2: Scan
+        tabs.UseTab(2)
+        addNum("max_attempts", K.maxAttempts, true)
+        addNum("timeout_ms", K.timeoutMs)
+        addNum("post_scan_ms", K.postScanWaitMs)
+        addNum("grace_ms", K.graceMs)
+        addNum("task_wait_ms", K.taskWaitMs)
+        addNum("poll_ms", K.pollMs)
+        addText("task", K.taskName)
+
+        ; Tab 3: Resident
+        tabs.UseTab(3)
+        addNum("interval", K.intervalSec, true)
+        addNum("resume_delay", K.resumeDelaySec)
+        addNum("cooldown_ms", K.cooldownMs)
+        addCheck("resume", K.onResume)
+        addCheck("changes", K.watchChanges)
+        addCheck("startup", this.IsStartupEnabled())
+
+        ; Tab 4: Log
+        tabs.UseTab(4)
+        addCheck("log", K.logEnabled, true)
+        addText("log_path", this.ReadText("Log", "Path", ""))
+        addNum("log_max_kb", K.logMaxKB)
+
+        tabs.UseTab()
+        tabs.GetPos(&tx, &ty, &tw, &th)
+        btnW := 100
+        btnGap := 10
+        btnY := ty + th + 12
+        cancelX := tx + tw - btnW
+        saveX := cancelX - btnGap - btnW
+        g.Add("Button", "x" saveX " y" btnY " w" btnW " Default", this.T("cfg_save")).OnEvent("Click", (*) => this.SaveConfig(ctl))
+        g.Add("Button", "x" cancelX " y" btnY " w" btnW, this.T("cfg_cancel")).OnEvent("Click", (*) => this.CloseConfig())
         this.cfgGui := g
         g.Show()
+        SetTimer(this.fnCfgTip, 120)
     }
 
     CloseConfig() {
+        SetTimer(this.fnCfgTip, 0)
+        this.HideConfigTip()
+        this.cfgTips := Map()
         if IsObject(this.cfgGui)
             this.cfgGui.Destroy()
         this.cfgGui := ""
@@ -1284,11 +1419,17 @@ class MonitorRescanner {
             language := Trim(ctl["language"].Text)
             IniWrite(language = "" ? "en" : language, C_.iniPath, "General", "Language")
             for d in [["Monitors", "Expected", "expected"], ["Monitors", "Width", "width"], ["Monitors", "Height", "height"]
-                , ["Monitors", "MinResolutions", "minres"], ["Resident", "IntervalSec", "interval"]
-                , ["Resident", "ResumeDelaySec", "resume_delay"]] {
+                , ["Monitors", "MinResolutions", "minres"]
+                , ["Scan", "MaxAttempts", "max_attempts"], ["Scan", "TimeoutMs", "timeout_ms"]
+                , ["Scan", "PostScanWaitMs", "post_scan_ms"], ["Scan", "GraceMs", "grace_ms"]
+                , ["Scan", "TaskWaitMs", "task_wait_ms"], ["Scan", "PollMs", "poll_ms"]
+                , ["Resident", "IntervalSec", "interval"], ["Resident", "ResumeDelaySec", "resume_delay"]
+                , ["Resident", "CooldownMs", "cooldown_ms"], ["Log", "MaxKB", "log_max_kb"]] {
                 if IsInteger(ctl[d[3]].Value)      ; empty = leave unchanged
                     IniWrite(ctl[d[3]].Value, C_.iniPath, d[1], d[2])
             }
+            for d in [["Monitors", "GenericIds", "generic_ids"], ["Scan", "Task", "task"], ["Log", "Path", "log_path"]]
+                IniWrite(Trim(ctl[d[3]].Value), C_.iniPath, d[1], d[2])
             for d in [["Monitors", "ExcludePrimary", "exclude"], ["Resident", "OnResume", "resume"]
                 , ["Resident", "WatchChanges", "changes"], ["Log", "Enabled", "log"]]
                 IniWrite(ctl[d[3]].Value, C_.iniPath, d[1], d[2])
