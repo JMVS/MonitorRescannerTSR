@@ -19,17 +19,71 @@ jobs:
         with:
           ref: ${{ github.ref }}
 
-      - name: Compilar con Ahk2Exe
-        uses: nukdokplex/autohotkey-build@v1
-        with:
-          x64: true
-          x86: false
-          compression: none
-          in: MonitorRescanner.ahk
-          out: build
-          icon: MonitorRescanner.ico
+      - name: Build with Ahk2Exe
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $headers = @{
+            Authorization = "Bearer $env:GH_TOKEN"
+            'User-Agent'  = 'MonitorRescanner-Build'
+          }
 
-      - name: Publicar el ejecutable como artefacto
+          $toolsDir = Join-Path $env:RUNNER_TEMP 'ahk-tools'
+          $ahkDir = Join-Path $toolsDir 'ahk'
+          $compilerDir = Join-Path $toolsDir 'ahk2exe'
+          New-Item -ItemType Directory -Force -Path $ahkDir, $compilerDir, 'build' | Out-Null
+
+          # AutoHotkey v2.0 (latest stable)
+          $ahkReleases = Invoke-RestMethod -Uri 'https://api.github.com/repos/AutoHotkey/AutoHotkey/releases?per_page=20' -Headers $headers
+          $ahkRelease = $ahkReleases | Where-Object { -not $_.prerelease -and $_.tag_name -match '^v2\.0\.' } | Select-Object -First 1
+          if (-not $ahkRelease) { throw 'Could not find a stable AutoHotkey v2.0 release.' }
+          $ahkAsset = $ahkRelease.assets | Where-Object { $_.name -match '\.zip$' } | Select-Object -First 1
+          if (-not $ahkAsset) { throw "No .zip asset found in AutoHotkey $($ahkRelease.tag_name)." }
+          Write-Host "Downloading AutoHotkey $($ahkRelease.tag_name) ($($ahkAsset.name))..."
+          $ahkZip = Join-Path $toolsDir $ahkAsset.name
+          Invoke-WebRequest -Uri $ahkAsset.browser_download_url -OutFile $ahkZip
+          Expand-Archive -Path $ahkZip -DestinationPath $ahkDir -Force
+
+          # Ahk2Exe (latest release with a .zip asset)
+          $exeReleases = Invoke-RestMethod -Uri 'https://api.github.com/repos/AutoHotkey/Ahk2Exe/releases?per_page=10' -Headers $headers
+          $exeRelease = $exeReleases | Where-Object { ($_.assets | Where-Object { $_.name -match '\.zip$' }) } | Select-Object -First 1
+          if (-not $exeRelease) { throw 'Could not find an Ahk2Exe release with a .zip asset.' }
+          $exeAsset = $exeRelease.assets | Where-Object { $_.name -match '\.zip$' } | Select-Object -First 1
+          Write-Host "Downloading Ahk2Exe $($exeRelease.tag_name) ($($exeAsset.name))..."
+          $exeZip = Join-Path $toolsDir $exeAsset.name
+          Invoke-WebRequest -Uri $exeAsset.browser_download_url -OutFile $exeZip
+          Expand-Archive -Path $exeZip -DestinationPath $compilerDir -Force
+
+          $ahkBase = Get-ChildItem -Path $ahkDir -Filter 'AutoHotkey64.exe' -Recurse | Select-Object -First 1
+          $ahk2exe = Get-ChildItem -Path $compilerDir -Filter 'Ahk2Exe.exe' -Recurse | Select-Object -First 1
+          if (-not $ahkBase) { throw 'AutoHotkey64.exe not found in extracted archive.' }
+          if (-not $ahk2exe) { throw 'Ahk2Exe.exe not found in extracted archive.' }
+
+          $inFile = (Resolve-Path 'MonitorRescanner.ahk').Path
+          $outFile = Join-Path (Resolve-Path 'build').Path 'MonitorRescanner.exe'
+          $iconFile = (Resolve-Path 'MonitorRescanner.ico').Path
+
+          $argsList = @(
+            '/in', "`"$inFile`""
+            '/out', "`"$outFile`""
+            '/icon', "`"$iconFile`""
+            '/base', "`"$($ahkBase.FullName)`""
+            '/compress', '0'
+            '/silent', 'verbose'
+          )
+          Write-Host "Running: $($ahk2exe.FullName) $($argsList -join ' ')"
+          $proc = Start-Process -FilePath $ahk2exe.FullName -ArgumentList $argsList -Wait -PassThru -NoNewWindow
+          if ($proc.ExitCode -ne 0) {
+            throw "Ahk2Exe failed with exit code $($proc.ExitCode)."
+          }
+          if (-not (Test-Path $outFile)) {
+            throw "Expected output file not found: $outFile"
+          }
+          Get-Item $outFile | Format-List Name, Length
+
+      - name: Upload artifact
         uses: actions/upload-artifact@v6
         with:
           name: MonitorRescanner
